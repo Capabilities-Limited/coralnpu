@@ -28,6 +28,7 @@ else
 #   make sim   UVM_HOME=<path> test=<uvm_test> [seed=N]
 #   make regress UVM_HOME=<path> [list=<file>] [seeds="1 2 ..."] [REGRESS_JOBS=N]
 #                                  build, then run every test in a regression list in parallel
+#                                  and merge their line coverage (COVERAGE=all|off to change)
 #   make regress-<suite>           regress-int, -fp, -zvt, ...: one list on the build it needs
 #   make regress-all               every regress*.list in turn
 #   make filelists                 only generate the filelists
@@ -95,6 +96,12 @@ max_error ?= 1
 JOBS      ?= $(shell nproc)
 VERILATOR_FLAGS ?=
 PLUS_ARGS ?=
+# Code coverage of the RTL (UVM and the testbench are excluded, see coverage.vlt below):
+#   line (default) | all (line + toggle + user) | off
+# Every run writes coverage.dat to its run directory; `make regress` merges them into
+# outfiles/<build>/<list>.coverage.dat. Settings other than the default get their own build dir.
+COVERAGE  ?= line
+VERILATOR_COVERAGE ?= verilator_coverage
 
 # Verilator is 2-state: uninitialised variables get 0 or random bits, never X.
 # The testbench relies on VCS's X (e.g. `if(rvs_if.vcsr_ready)` before the first
@@ -115,7 +122,7 @@ DESIGN_PATH := $(RVV_ROOT)/design
 STD_PATH    := $(RVV_ROOT)/common
 RTL_INC_DIR := $(RVV_ROOT)/inc
 TB_PATH     := $(RVV_ROOT)/sve/rvv_backend_tb
-BUILD_PATH  := $(RVV_ROOT)/build/$(scfg)$(if $(filter-out VLEN_128,$(VLEN_DEFINE)),_vlen$(VLEN_DEFINE:VLEN_%=%))$(if $(filter 1,$(FP)),_fp)$(if $(filter 1,$(ZVT)),_zvt)$(if $(filter 1,$(TRACE)),_trace)$(if $(filter-out calculated-undisturbed-undisturbed-undisturbed,$(MASK_TAIL_TAG)),_tail_$(MASK_TAIL_TAG))$(if $(filter-out not_updated-whole,$(FOF_POST_FAULT)-$(FOF_SEGMENT)),_fof_$(FOF_POST_FAULT)-$(FOF_SEGMENT))$(if $(filter-out undisturbed-undisturbed-undisturbed-undisturbed,$(TILE_TAIL_TAG)),_ttail_$(TILE_TAIL_TAG))
+BUILD_PATH  := $(RVV_ROOT)/build/$(scfg)$(if $(filter-out VLEN_128,$(VLEN_DEFINE)),_vlen$(VLEN_DEFINE:VLEN_%=%))$(if $(filter 1,$(FP)),_fp)$(if $(filter 1,$(ZVT)),_zvt)$(if $(filter 1,$(TRACE)),_trace)$(if $(filter-out calculated-undisturbed-undisturbed-undisturbed,$(MASK_TAIL_TAG)),_tail_$(MASK_TAIL_TAG))$(if $(filter-out not_updated-whole,$(FOF_POST_FAULT)-$(FOF_SEGMENT)),_fof_$(FOF_POST_FAULT)-$(FOF_SEGMENT))$(if $(filter-out undisturbed-undisturbed-undisturbed-undisturbed,$(TILE_TAIL_TAG)),_ttail_$(TILE_TAIL_TAG))$(if $(filter-out line,$(COVERAGE)),_cov-$(COVERAGE))
 TB_TOP      := rvv_backend_top
 
 # ------------------------------------------------------------------
@@ -215,6 +222,14 @@ ifeq ($(TRACE),1)
   TRACE_FLAGS := --trace-fst --trace-structs +define+TRACE_ON
 endif
 
+$(if $(filter $(COVERAGE),line all off),,$(error COVERAGE must be line, all or off, got '$(COVERAGE)'))
+COVERAGE_VLT := $(BUILD_PATH)/coverage.vlt
+ifeq ($(COVERAGE),line)
+  COVERAGE_FLAGS := --coverage-line $(COVERAGE_VLT)
+else ifeq ($(COVERAGE),all)
+  COVERAGE_FLAGS := --coverage $(COVERAGE_VLT)
+endif
+
 VFLAGS = --sv --timing -j $(JOBS) $(WARN_FLAGS) $(TB_WARN_FLAGS) \
          --x-assign unique --x-initial unique \
          --Mdir $(BUILD_PATH)/obj_dir --top-module $(TB_TOP) \
@@ -282,11 +297,19 @@ UVM_DPI_FLAGS := --vpi -CFLAGS -I$(UVM_HOME)/src/dpi
 # dependency of the simulator, not only the files named in the file lists.
 TB_DEPS := $(foreach d,$(TB_INCDIRS),$(wildcard $(d)/*.sv $(d)/*.svh $(d)/*.incl))
 
-$(BUILD_PATH)/obj_dir/V$(TB_TOP): $(BUILD_PATH)/rtl.f $(BUILD_PATH)/tb.f $(TB_DEPS) $(RTL_FILES) $(wildcard $(RTL_INC_DIR)/*.svh)
+# Keeps coverage to the RTL: no points in UVM or the testbench (classes, interfaces, top).
+$(COVERAGE_VLT): Makefile | $(BUILD_PATH)
+	@echo "generating $@"
+	@{ echo '`verilator_config'; \
+	   $(if $(UVM_HOME),echo 'coverage_off -file "$(UVM_HOME)/*"'; \
+	                    echo 'coverage_off -file "$(abspath $(UVM_HOME))/*"';) \
+	   echo 'coverage_off -file "$(TB_PATH)/*"'; } > $@
+
+$(BUILD_PATH)/obj_dir/V$(TB_TOP): $(BUILD_PATH)/rtl.f $(BUILD_PATH)/tb.f $(TB_DEPS) $(RTL_FILES) $(wildcard $(RTL_INC_DIR)/*.svh) $(if $(COVERAGE_FLAGS),$(COVERAGE_VLT))
 	@test -n "$(UVM_HOME)" || { echo "error: set UVM_HOME to a UVM tree containing src/uvm_pkg.sv"; exit 1; }
 	@# uvm_pkg.sv must come first so the UVM macros are defined for the testbench
 	@# (VCS gets this implicitly from -ntb_opts uvm).
-	set -o pipefail; $(VERILATOR) --binary $(VFLAGS) $(UVM_DPI_FLAGS) $(TRACE_FLAGS) --error-limit 200 \
+	set -o pipefail; $(VERILATOR) --binary $(VFLAGS) $(UVM_DPI_FLAGS) $(TRACE_FLAGS) $(COVERAGE_FLAGS) --error-limit 200 \
 	  $(UVM_INC) $(UVM_FILES) \
 	  -f $(BUILD_PATH)/rtl.f -f $(BUILD_PATH)/tb.f $(UVM_DPI_SRCS) 2>&1 | tee $(BUILD_PATH)/verilator.log
 
@@ -349,7 +372,7 @@ regress-check:
 
 # regress/<test>.<seed>
 $(REGRESS_RUNS): regress/%: build regress-check
-	@t=$(basename $*); s=$(patsubst .%,%,$(suffix $*)); d=$(REGRESS_DIR)/$*; mkdir -p $$d; \
+	@t=$(basename $*); s=$(patsubst .%,%,$(suffix $*)); d=$(REGRESS_DIR)/$*; mkdir -p $$d; rm -f $$d/coverage.dat; \
 	( cd $$d && $(if $(REGRESS_TIMEOUT),timeout $(REGRESS_TIMEOUT)) $(BUILD_PATH)/obj_dir/V$(TB_TOP) \
 	    +verilator+seed+$$s +verilator+rand+reset+$(RAND_RESET) $(PLUS_ARGS) \
 	    +UVM_TESTNAME=$$t +UVM_VERBOSITY=$(UVM_VERBOSITY) \
@@ -365,7 +388,20 @@ regress-run: $(REGRESS_RUNS)
 	@r=$(REGRESS_SUMMARY); \
 	cat $(foreach r,$(REGRESS_RUNS),$(REGRESS_DIR)/$(r:regress/%=%)/result) > $$r; \
 	echo "== $(notdir $(list)): $$(grep -c '^PASS' $$r) passed, $$(grep -c '^FAIL' $$r) failed (seeds $(seeds)); summary in $$r"; \
+	$(if $(COVERAGE_FLAGS),$(MAKE) --no-print-directory regress-coverage;) \
 	! grep -q '^FAIL' $$r
+
+# Merges the coverage of the runs in $(list) (a run killed by REGRESS_TIMEOUT leaves none).
+# Annotated sources go to <list>.coverage/; the per-file totals to <list>.coverage.txt.
+REGRESS_COVERAGE = $(basename $(REGRESS_SUMMARY)).coverage
+.PHONY: regress-coverage
+regress-coverage:
+	@covs=$$(ls $(foreach r,$(REGRESS_RUNS),$(REGRESS_DIR)/$(r:regress/%=%)/coverage.dat) 2>/dev/null); \
+	if [ -z "$$covs" ]; then echo "== coverage: no coverage.dat from any run"; exit 0; fi; \
+	rm -rf $(REGRESS_COVERAGE); \
+	$(VERILATOR_COVERAGE) --write $(REGRESS_COVERAGE).dat $$covs >/dev/null && \
+	$(VERILATOR_COVERAGE) --annotate $(REGRESS_COVERAGE) $(REGRESS_COVERAGE).dat > $(REGRESS_COVERAGE).txt && \
+	echo "== coverage ($$(echo $$covs | wc -w) runs): $$(grep -i 'total coverage' $(REGRESS_COVERAGE).txt | sed 's/^ *//'); in $(REGRESS_COVERAGE).dat"
 
 $(addprefix regress-,$(REGRESS_SUITES)): regress-%:
 	@$(MAKE) --no-print-directory regress list=$(call regress_list,$*) $(REGRESS_ARGS_$*)
