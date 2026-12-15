@@ -29,11 +29,11 @@ class rvv_cov extends uvm_component;
   endtask: main_phase
 
 // rvs_transaction cov -----------------------------------------------
-  virtual function write_inst_rx(rvs_transaction tr);
+  virtual function void write_inst_rx(rvs_transaction tr);
     this.rx_tr = tr;
     -> rx_cov_event;
   endfunction: write_inst_rx
-  virtual function write_inst_tx(rvs_transaction tr);
+  virtual function void write_inst_tx(rvs_transaction tr);
     this.tx_tr = tr;
     -> tx_cov_event;
   endfunction: write_inst_tx

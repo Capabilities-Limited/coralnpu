@@ -11,6 +11,9 @@ lsu_random_test
 # all inst random tests
 rvv_random_test
 
+# unit result back-pressure in the arbiter
+arb_contention_test
+
 # trap random tests
 lsu_random_test_trap_en
 rvv_random_test_trap_en

@@ -421,7 +421,11 @@ module rvv_backend_alu_unit_mask#(
           VMNAND,
           VMNOR,
           VMXNOR: begin
-            result.w_data = result_data&(~vstart_elements) | vd_data&vstart_elements;
+            // no element, tail included, is updated if vstart >= vl
+            if({1'b0,vstart} >= vl)
+              result.w_data = vd_data;
+            else
+              result.w_data = result_data&(~vstart_elements) | vd_data&vstart_elements;
           end
           VWRXUNARY0: begin
             case(vs1_opcode)

@@ -1135,4 +1135,81 @@ class rvv_random_test_trap_en_rsv_en extends rvv_random_test;
     super.final_phase(phase);
   endfunction
 endclass: rvv_random_test_trap_en_rsv_en
+
+//=================================================
+// Unit result back-pressure: LMUL=8 unit-stride loads (whose results the LSU returns two at a time)
+// overlapped with dual-issued ALU and MUL uops, to fill the arbiter FIFOs of either unit port.
+//=================================================
+class arb_contention_seq extends base_sequence;
+  `uvm_object_utils(arb_contention_seq)
+  int inst_num = 1000;
+
+  function new(string name = "arb_contention_seq");
+    super.new(name);
+  endfunction:new
+
+  virtual task body();
+    int n_ari, sent = 0;
+    while(sent < inst_num) begin
+      req = new("req");
+      start_item(req);
+      assert(req.randomize() with {
+        use_vlmax == 1; vlmul == LMUL8; vsew == SEW32;
+        inst_type == LD; lsu_inst == VL; lsu_eew == EEW32; vm == 1;
+        dest_idx == 0;
+      });
+      req.pc = inst_cnt;
+      finish_item(req);
+      inst_cnt++; sent++;
+      n_ari = $urandom_range(1, 4);
+      repeat(n_ari) begin
+        req = new("req");
+        start_item(req);
+        assert(req.randomize() with {
+          use_vlmax == 1; vsew == SEW32;
+          inst_type == ALU; vm == 1;
+          alu_inst dist {VADD := 45, VMUL := 45, VDIV := 10};
+          (alu_inst == VADD) -> (alu_type == OPIVV);
+          (alu_inst != VADD) -> (alu_type == OPMVV);
+          // single-uop divides: the div result takes an odd-slice port without stalling the rest
+          (alu_inst == VDIV) -> (vlmul == LMUL1);
+          (alu_inst != VDIV) -> (vlmul == LMUL8);
+          dest_type == VRF; dest_idx inside {8, 16};
+          src1_type == VRF; src1_idx == 24;
+          src2_type == VRF; src2_idx == 24;
+        });
+        req.pc = inst_cnt;
+        finish_item(req);
+        inst_cnt++; sent++;
+      end
+    end
+  endtask
+endclass: arb_contention_seq
+
+class arb_contention_test extends rvv_backend_test;
+
+  arb_contention_seq rvs_seq;
+  rvs_last_sequence  rvs_last_seq;
+
+  `uvm_component_utils(arb_contention_test)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  function void connect_phase(uvm_phase phase);
+    super.connect_phase(phase);
+    this.set_report_id_action_hier("MDL", UVM_LOG);
+  endfunction
+
+  task main_phase(uvm_phase phase);
+    rand_mem(mem_base, mem_size);
+    rand_vrf();
+    rvs_seq = arb_contention_seq::type_id::create("rvs_seq", this);
+    rvs_seq.inst_num = random_inst_num;
+    rvs_seq.start(env.rvs_agt.rvs_sqr);
+    rvs_last_seq = rvs_last_sequence::type_id::create("rvs_last_seq", this);
+    rvs_last_seq.start(env.rvs_agt.rvs_sqr);
+  endtask
+endclass: arb_contention_test
 `endif // RVV_BACKEND_RANDOM_TEST__SV

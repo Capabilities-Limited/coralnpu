@@ -37,12 +37,15 @@ class lsu_driver extends uvm_driver # (lsu_transaction);
   extern function new(string name = "lsu_driver", uvm_component parent = null); 
   extern virtual function void build_phase(uvm_phase phase);
   extern virtual function void connect_phase(uvm_phase phase);
+  extern virtual function void end_of_elaboration_phase(uvm_phase phase);
   extern virtual task run_phase(uvm_phase phase);
   extern virtual function void final_phase(uvm_phase phase);
 
   extern protected virtual task tx_driver();
   extern protected virtual task rx_driver();
   extern protected virtual task lsu_process();
+  extern protected function bit needs_rvv2lsu_handshake(lsu_transaction uop_tr);
+  extern protected function void send_unasked_loads();
 
   // receive & decode inst from rvs
   extern function void write_lsu_inst(rvs_transaction inst_tr);
@@ -105,6 +108,11 @@ function void lsu_driver::connect_phase(uvm_phase phase);
   end
 endfunction: connect_phase
 
+// The LSU driver is reactive: it is fed through inst_imp and the LSU interface, never by a sequencer.
+// Skip uvm_driver's check (its only one) that seq_item_port is connected, which would warn (DRVCONNECT).
+function void lsu_driver::end_of_elaboration_phase(uvm_phase phase);
+endfunction: end_of_elaboration_phase
+
 task lsu_driver::run_phase(uvm_phase phase);
   super.run_phase(phase);
   fork 
@@ -120,12 +128,16 @@ task lsu_driver::rx_driver();
   lsu_transaction uop_tr;
   lsu_transaction uop_tr_temp;
   bit pre_uop_have_delay;
+  int hs_idx;
   forever begin
     @(negedge lsu_if.clk);
     if(~lsu_if.rst_n) begin
       indexed_stride.delete();
       uops_rx_queue.delete();
     end else begin
+`ifdef UNMK_USCS_LOAD_NOHANDSHAKE
+      send_unasked_loads();
+`else
       foreach(uops_rx_queue[uop_idx]) begin
         uop_tr = new();
         uop_tr = uops_rx_queue[uop_idx];
@@ -143,6 +155,7 @@ task lsu_driver::rx_driver();
           break;
         end
       end
+`endif
       lsu_process();
     end
 
@@ -153,6 +166,7 @@ task lsu_driver::rx_driver();
       end
     end else begin
       for(int i=0; i<`NUM_LSU; i++) begin: rx_driver_logic_part
+        send_unasked_loads();
         if(uops_rx_queue.size() > 0) begin
           if(lsu_if.uop_lsu_ready_lsu2rvv[i] && lsu_if.uop_lsu_valid_rvv2lsu[i]) begin
             uop_tr = new();
@@ -269,19 +283,23 @@ task lsu_driver::rx_driver();
         end
       end: rx_driver_logic_part
 
+      // Port i carries the i-th queued uop that needs an rvv2lsu handshake.
       pre_uop_have_delay = 0;
+      hs_idx = 0;
       for(int i=0; i<`NUM_LSU; i++) begin
-        if(i < uops_rx_queue.size()) begin 
+        while(hs_idx < uops_rx_queue.size() && !needs_rvv2lsu_handshake(uops_rx_queue[hs_idx])) hs_idx++;
+        if(hs_idx < uops_rx_queue.size()) begin
           if(pre_uop_have_delay) begin
-            lsu_if.uop_lsu_ready_lsu2rvv[i] <= 1'b0; 
-          end else if(uops_rx_queue[i].rvv2lsu_delay != 0) begin
-            lsu_if.uop_lsu_ready_lsu2rvv[i] <= 1'b0; 
-            uops_rx_queue[i].rvv2lsu_delay--;
+            lsu_if.uop_lsu_ready_lsu2rvv[i] <= 1'b0;
+          end else if(uops_rx_queue[hs_idx].rvv2lsu_delay != 0) begin
+            lsu_if.uop_lsu_ready_lsu2rvv[i] <= 1'b0;
+            uops_rx_queue[hs_idx].rvv2lsu_delay--;
             pre_uop_have_delay = 1;
           end else begin
-            lsu_if.uop_lsu_ready_lsu2rvv[i] <= 1'b1; 
+            lsu_if.uop_lsu_ready_lsu2rvv[i] <= 1'b1;
             pre_uop_have_delay = 0;
           end
+          hs_idx++;
         end else begin
           lsu_if.uop_lsu_ready_lsu2rvv[i] <= 1'b0; 
         end
@@ -289,6 +307,28 @@ task lsu_driver::rx_driver();
     end
   end // forever
 endtask: rx_driver
+
+// With UNMK_USCS_LOAD_NOHANDSHAKE the backend never hands unmasked unit-stride/const-stride
+// loads to the LSU (rvv_backend_decode_unit_lsu_de2 pshlsu_valid).
+function bit lsu_driver::needs_rvv2lsu_handshake(lsu_transaction uop_tr);
+`ifdef UNMK_USCS_LOAD_NOHANDSHAKE
+  return !(uop_tr.lsu_slot_addr_valid == 1 && uop_tr.kind == LOAD);
+`else
+  return 1'b1;
+`endif
+endfunction: needs_rvv2lsu_handshake
+
+// Sends the loads at the front of uops_rx_queue that get no rvv2lsu handshake, so the next
+// pop_front() for a handshake returns the uop the DUT is handing over.
+function void lsu_driver::send_unasked_loads();
+  lsu_transaction uop_tr;
+  while(uops_rx_queue.size() > 0 && !needs_rvv2lsu_handshake(uops_rx_queue[0])) begin
+    uop_tr = uops_rx_queue.pop_front();
+    `uvm_info("LSU_DRV",$sformatf("Sent unit-stride/const-stride load with vm==1 uop to uops_tx_queue (no rvv2lsu handshake):\n%s",uop_tr.sprint()),UVM_HIGH)
+    uop_tr.uop_rx_sent = 1'b1;
+    uops_tx_queue.push_back(uop_tr);
+  end
+endfunction: send_unasked_loads
 
 task lsu_driver::lsu_process();
   logic [7:0] data_temp;
@@ -462,7 +502,7 @@ function void lsu_driver::write_lsu_inst(rvs_transaction inst_tr);
   if(inst_tr.inst_type inside {LD, ST}) begin
     `uvm_info("LSU_DRV",$sformatf("LSU driver got inst_tr:\n%s",inst_tr.sprint()),UVM_HIGH)
     inst_queue.push_back(inst_tr);
-    lsu_uop_decode(inst_tr);
+    void'(lsu_uop_decode(inst_tr));
   end
 endfunction
 
@@ -618,6 +658,8 @@ function int lsu_driver::lsu_uop_decode(ref rvs_transaction inst_tr);
 
     lsu_uop_gen_delay(uop_tr);
     lsu_uop_gen_trap(uop_tr);
+    // With vstart >= evl no element is accessed, so nothing can fault.
+    if(vstart >= evl) uop_tr.trap_occured = 0;
     if(is_fof) begin
       // RVV spec: a fault-only-first load only takes a trap for a fault on element 0, which is in the
       // first uop. A fault on any later element trims vl instead (handled with ff_tail_index below).

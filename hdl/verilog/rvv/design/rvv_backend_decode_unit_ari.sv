@@ -107,6 +107,7 @@ module rvv_backend_decode_unit_ari#(
   logic                              check_vstart_sle_vl;
   logic                              check_frm;
   logic   [`UOP_INDEX_WIDTH-1:0]     uop_vstart;         
+  logic   [`VSTART_WIDTH(VLEN):0]    evstart_uop;  // uop that holds element evstart
   logic   [`UOP_INDEX_WIDTH-1:0]     uop_index_max;         
 
   logic                           force_vma_agnostic; 
@@ -4022,7 +4023,8 @@ module rvv_backend_decode_unit_ari#(
         case(inst_funct6)
           VWRXUNARY0: begin
             if(vs2_opcode==VMV_S_X) begin
-              evl = 'b1;
+              // no element is written if vstart >= vl
+              evl = ({1'b0,csr_vstart} < csr_vl) ? 'b1 : 'b0;
             end
           end
         endcase
@@ -4033,7 +4035,8 @@ module rvv_backend_decode_unit_ari#(
         case(inst_funct6)
           VWRFUNARY0: begin
             if(vs2_opcode==VFMV_S_F) begin
-              evl = 'b1;
+              // no element is written if vstart >= vl
+              evl = ({1'b0,csr_vstart} < csr_vl) ? 'b1 : 'b0;
             end
           end
         endcase
@@ -4116,6 +4119,7 @@ module rvv_backend_decode_unit_ari#(
 
 // get the start number of uop_index
   always_comb begin
+    evstart_uop = 'b0;
     if((inst_funct6==VWRXUNARY0)&(inst_funct3==OPMVV)&(vs1_opcode==VMV_X_S)) begin
       uop_vstart = 'b0;
     end
@@ -4127,18 +4131,20 @@ module rvv_backend_decode_unit_ari#(
     else begin
       case(eew_max)
         EEW8: begin
-          uop_vstart = (`UOP_INDEX_WIDTH)'(evstart[$clog2(`VLENB(VLEN)) +: `UOP_INDEX_WIDTH_ALU]);
+          evstart_uop = evstart >> $clog2(`VLENB(VLEN));
         end
         EEW16: begin
-          uop_vstart = (`UOP_INDEX_WIDTH)'(evstart[$clog2(`VLENH(VLEN)) +: `UOP_INDEX_WIDTH_ALU]);
+          evstart_uop = evstart >> $clog2(`VLENH(VLEN));
         end
         EEW32: begin
-          uop_vstart = (`UOP_INDEX_WIDTH)'(evstart[$clog2(`VLENW(VLEN)) +: `UOP_INDEX_WIDTH_ALU]);
+          evstart_uop = evstart >> $clog2(`VLENW(VLEN));
         end
         default: begin
-          uop_vstart = 'b0;
+          evstart_uop = 'b0;
         end
       endcase
+      // clamp to the last uop of the group when vstart >= VLMAX
+      uop_vstart = (evstart_uop > {1'b0,uop_index_max}) ? uop_index_max : (`UOP_INDEX_WIDTH)'(evstart_uop);
     end
   end
 
