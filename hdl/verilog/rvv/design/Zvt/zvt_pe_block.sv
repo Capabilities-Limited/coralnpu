@@ -129,9 +129,7 @@ module zvt_pe_block#(
           `endif
           .NUM_PIPE_REGS    (MULBULKPIPENUM),
           .PIPE_CONFIG      (fpnew_pkg::DISTRIBUTED),
-          .TAG_TYPE         (MULBULKTAG_t),
-          .REMV_PIPE_BUBBLE (0),
-          .LOCKSTEP         (1)
+          .TAG_TYPE         (MULBULKTAG_t)
         ) peMulBulk (
           .clk            (clk),
           .rst_n          (rst_n),
@@ -174,9 +172,7 @@ module zvt_pe_block#(
           .INT_FMT_CONFIG   (2'b01),
         `endif
           .NUM_PIPE_REGS    (MULBULKPIPENUM),
-          .PIPE_CONFIG      (fpnew_pkg::DISTRIBUTED),
-          .REMV_PIPE_BUBBLE (0),
-          .LOCKSTEP         (1)
+          .PIPE_CONFIG      (fpnew_pkg::DISTRIBUTED)
         ) peMulBulk (
           .clk            (clk),
           .rst_n          (rst_n),
@@ -320,9 +316,7 @@ module zvt_pe_block#(
         zvt_pe_adder #(
           .NUM_PIPE_REGS    (ADDERPIPENUM),
           .PIPE_CONFIG      (fpnew_pkg::DISTRIBUTED),  
-          .TAG_TYPE         (ADDERTAG_t),
-          .REMV_PIPE_BUBBLE (0),
-          .LOCKSTEP         (1)
+          .TAG_TYPE         (ADDERTAG_t)
         ) peAdder (
           .clk              (clk),
           .rst_n            (rst_n),
@@ -344,9 +338,7 @@ module zvt_pe_block#(
       end else begin
         zvt_pe_adder #(
           .NUM_PIPE_REGS    (ADDERPIPENUM),
-          .PIPE_CONFIG      (fpnew_pkg::DISTRIBUTED),
-          .REMV_PIPE_BUBBLE (0),
-          .LOCKSTEP         (1)
+          .PIPE_CONFIG      (fpnew_pkg::DISTRIBUTED)
         ) peAdder (
           .clk              (clk),
           .rst_n            (rst_n),

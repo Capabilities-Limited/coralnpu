@@ -5,9 +5,7 @@
 module zvt_pe_adder #(
   parameter int unsigned             NUM_PIPE_REGS = 32'b0,              // Configurable pipeline length
   parameter fpnew_pkg::pipe_config_t PIPE_CONFIG   = fpnew_pkg::BEFORE,  // Pipeline layout.
-  parameter type                     TAG_TYPE     = logic,               // Extra information pipeline.
-  parameter                          REMV_PIPE_BUBBLE = 0,
-  parameter                          LOCKSTEP = 0
+  parameter type                     TAG_TYPE     = logic                // Extra information pipeline.
 ) (
   input  logic                        clk,
   input  logic                        rst_n,
@@ -38,10 +36,14 @@ module zvt_pe_adder #(
   // Descending range to match `handshake_multistage_ctrl`'s [N-1:0]
   // declaration (see comment in zvt_pe_mulbulk.sv).
   logic [NUM_PIPE_REGS-1:0] reg_enable;  // reg_ena[i] indicates data reg enable signal on i-th stage
+  // LOCKSTEP=1 and REMV_PIPE_BUBBLE=0 are required for correctness, not tuning:
+  // zvt_pe_block instantiates a grid of these PEs sharing one stall and reads
+  // only PE[0][0] valid/tag/ready. Fully masked PEs hold bubbles, so a PE that
+  // shifted on its own bubbles during a stall would desync from the grid.
   handshake_multistage_ctrl#(
     .NUM_PIPE_REGS(NUM_PIPE_REGS),
-    .REMV_PIPE_BUBBLE(REMV_PIPE_BUBBLE),
-    .LOCKSTEP(LOCKSTEP)
+    .REMV_PIPE_BUBBLE(0),
+    .LOCKSTEP(1)
   ) u_handshake (
     .clk        (clk),
     .rst_n      (rst_n),
